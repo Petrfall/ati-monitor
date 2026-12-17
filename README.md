@@ -11,7 +11,7 @@ Python 3.11+, без сторонних библиотек.
 
 ```bash
 cp .env.example .env          # вписать MAX_BOT_TOKEN
-python -m atimon.chats        # бот добавлен в группу — узнать её id
+python -m atimon.chats        # сразу после добавления бота в группу — её id
                               # и вписать в .env как MAX_CHAT_ID
 python -m atimon              # монитор, работает до Ctrl+C
 ```

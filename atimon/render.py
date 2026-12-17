@@ -230,10 +230,8 @@ def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
         lines.append(", ".join(when).capitalize())
 
     subj = (t.get("tender_subject") or "").strip()
-    if subj:
-        if len(subj) > 110:        # режем по слову, не посреди
-            subj = subj[:110].rsplit(" ", 1)[0] + "…"
-        lines.append(subj)
+    if subj:                       # описание закупки — целиком
+        lines.append(" ".join(subj.split()))
     lines.append(f"[Открыть тендер]({link})")
     return "\n".join(lines)
 

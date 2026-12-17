@@ -88,6 +88,18 @@ class Sender:
 
 
 def max_chats() -> list[dict]:
-    """Чаты, куда добавлен бот MAX: нужен, чтобы узнать MAX_CHAT_ID."""
-    d = _get(f"{MAX_API}/chats", {"Authorization": os.environ["MAX_BOT_TOKEN"]})
-    return d.get("chats", [])
+    """Группы, куда бота добавили: события bot_added из ленты бота.
+
+    Списка чатов у MAX Bot API нет (/chats отвечает 404), поэтому id
+    группы берём из события «бота добавили в чат». MAX отдаёт событие
+    один раз: после первого чтения его в ленте уже нет.
+    """
+    d = _get(f"{MAX_API}/updates?limit=100&timeout=0",
+             {"Authorization": os.environ["MAX_BOT_TOKEN"]})
+    out = {}
+    for u in d.get("updates", []):
+        if u.get("update_type") == "bot_added":
+            out[u["chat_id"]] = {"chat_id": u["chat_id"],
+                                 "type": "группа",
+                                 "title": "добавил " + (u.get("user") or {}).get("name", "?")}
+    return list(out.values())
