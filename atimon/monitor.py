@@ -261,7 +261,12 @@ def main(argv: list[str] | None = None) -> None:
     load_env()
     cfg = load_config(a.config)
     setup_logging(cfg["storage"]["log_path"])
-    sender = Sender(a.channel or cfg["notify"]["channel"])
+    try:
+        sender = Sender(a.channel or cfg["notify"]["channel"])
+    except SendError as e:
+        log.error("не запущен: %s. Образец — .env.example; без мессенджера: "
+                  "python -m atimon --channel console", e)
+        sys.exit(2)
     log.info("старт: канал %s, опрос раз в %s с", sender.channel,
              cfg["source"].get("poll_seconds", 60))
     try:
