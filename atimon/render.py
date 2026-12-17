@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from .price import Price, compute, rub
 
 MSK = timezone(timedelta(hours=3))
+MAX_LEN = 3900        # MAX принимает до 4000 знаков в сообщении
+MAX_ROUTES = 8        # больше маршрутов в сообщение не выводим
 PERIOD = {1: "в день", 2: "в неделю", 3: "в месяц"}
 UNIT = {1: "перевозок", 2: "т", 3: "м³"}
 STATUS = {1: "анонс", 2: "идёт приём", 3: "завершён", 4: "отменён"}
@@ -121,8 +123,18 @@ def short_date(s: str | None, with_time: bool = False) -> str:
         d = d.astimezone(MSK)
     out = d.strftime("%d.%m")
     if d.year != datetime.now(MSK).year:
-        out += d.strftime(".%y")
+        out += f".{d.year}"         # полностью: у биржи бывает и 4202 год
     return out + (d.strftime(" %H:%M") if with_time else "")
+
+
+def period(run: dict) -> str:
+    """«возить 21.12–27.12»; если одной из дат нет — «возить до 31.12»."""
+    a, b = run.get("start_date"), run.get("end_date")
+    if a and b:
+        return f"возить {short_date(a)}–{short_date(b)}"
+    if b:
+        return f"возить до {short_date(b)}"
+    return f"возить с {short_date(a)}" if a else "срок перевозок не указан"
 
 
 def short_rub(x: float) -> str:
@@ -146,7 +158,7 @@ def truck_line(tr: dict, car_types: list[dict]) -> str:
 
 
 def route_lines(t: dict, geo: Geo, car_types: list[dict]) -> list[str]:
-    """Строка на каждый маршрут: «Новосибирск – Красный Восток, 16 км, 100 рейсов»."""
+    """Строка на каждый маршрут: «Новосибирск – Красный Восток, 16 км, 1 маш.»."""
     out = []
     for tr in t.get("trips") or []:
         for r in tr.get("routes") or []:
@@ -166,8 +178,12 @@ def route_lines(t: dict, geo: Geo, car_types: list[dict]) -> list[str]:
                     line += f", ~{km} км по прямой"
             n = r.get("number_of_trucks")
             if n:
-                line += f", {n} " + plural(n, "рейс", "рейса", "рейсов")
+                line += f", {n} маш."
             out.append(line)
+    if len(out) > MAX_ROUTES:          # бывает 40 маршрутов в одном тендере
+        rest = len(out) - MAX_ROUTES
+        out = out[:MAX_ROUTES] + [f"и ещё {rest} " + plural(
+            rest, "маршрут", "маршрута", "маршрутов") + " — в тендере"]
     return out
 
 
@@ -183,11 +199,21 @@ def intensity(t: dict) -> str | None:
     return f"{rng}{unit} {per}".strip()
 
 
-def price_line(p: Price) -> str:
+def price_line(p: Price, capacity: float | None = None) -> str:
+    """«Старт 6 000 ₽/рейс» — ставка заказчика; «≈21 000 ₽/рейс» — наш расчёт."""
     if p.per_trip:
-        s = f"{rub(p.per_trip)}/рейс"
+        if p.source == "bet":
+            s = f"Старт {rub(p.per_trip)}/рейс"
+        elif p.per_ton:
+            s = (f"≈{rub(p.per_ton)}/т, ≈{rub(p.per_trip)}/рейс"
+                 f" при {_num(capacity or 0)} т")
+        else:
+            s = f"≈{rub(p.per_trip)}/рейс"
         if p.per_km:
-            s += f", {_num(round(p.per_km))} ₽/км"
+            km = round(p.per_km) if p.per_km >= 10 else round(p.per_km, 1)
+            s += f", {_num(km)} ₽/км"
+        if p.warning:
+            s += f" ({p.warning})"
         if p.total:
             s += f", всего {short_rub(p.total)} {p.total_label}"
         return s
@@ -197,7 +223,7 @@ def price_line(p: Price) -> str:
 
 
 def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
-    cargo = t.get("cargo_type_name") or "груз не указан"
+    cargo = " ".join((t.get("cargo_type_name") or "груз не указан").split())
     head = f"**{t['id']} · {cargo}**"
     if t.get("tender_type") != 0:
         head += f" · {t.get('platform_name') or 'другая площадка'}"
@@ -209,7 +235,7 @@ def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
     # Машины, объём и частота — одной строкой.
     what = [truck_line(tr, car_types) for tr in t.get("trips") or []]
     what = [w for w in what if w]
-    if t.get("contract_volume") and t.get("contract_volume_unit_id") != 1:
+    if t.get("contract_volume"):     # объём за контракт: рейсы, тонны или м³
         what.append(amount(t["contract_volume"], t.get("contract_volume_unit_id")))
     it = intensity(t)
     if it:
@@ -218,21 +244,27 @@ def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
         line = ", ".join(what)
         lines.append(line[0].upper() + line[1:])
 
-    lines.append(price_line(compute(t)))
+    from .price import _capacity
+    lines.append(price_line(compute(t), _capacity(t)))
 
     acc, run = phase(t, 0), phase(t, 1)
     when = []
     if acc:
         when.append(f"приём до {short_date(acc['end_date'], True)} мск")
     if run:
-        when.append(f"возить {short_date(run['start_date'])}–{short_date(run['end_date'])}")
+        when.append(period(run))
     if when:
-        lines.append(", ".join(when).capitalize())
+        line = ", ".join(when)
+        lines.append(line[0].upper() + line[1:])
 
-    subj = (t.get("tender_subject") or "").strip()
-    if subj:                       # описание закупки — целиком
-        lines.append(" ".join(subj.split()))
-    lines.append(f"[Открыть тендер]({link})")
+    tail = f"[Открыть тендер]({link})"
+    subj = " ".join((t.get("tender_subject") or "").split())
+    if subj:                       # описание закупки — целиком, если влезает
+        room = MAX_LEN - len("\n".join(lines)) - len(tail) - 2
+        if len(subj) > room:
+            subj = subj[:max(room - 1, 0)].rsplit(" ", 1)[0] + "…"
+        lines.append(subj)
+    lines.append(tail)
     return "\n".join(lines)
 
 
@@ -245,8 +277,7 @@ def _key_fields(t: dict, geo: Geo, car_types: list[dict]) -> dict[str, str]:
     return {
         "статус": STATUS.get(t.get("status"), str(t.get("status"))),
         "приём до": short_date(acc["end_date"], True) + " мск" if acc else "—",
-        "возить": (f"{short_date(run['start_date'])}–{short_date(run['end_date'])}"
-                   if run else "—"),
+        "возить": period(run)[len("возить "):] if run else "—",
         "сумма": f"{short_rub(p.total)}" if p.total else "—",
         "за рейс": rub(p.per_trip) if p.per_trip else "—",
         "маршрут": "; ".join(route_lines(t, geo, car_types)) or "—",

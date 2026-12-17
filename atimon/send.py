@@ -11,6 +11,7 @@ import html
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -59,8 +60,12 @@ def md_to_tg_html(text: str) -> str:
 
 
 class Sender:
+    # MAX и Telegram принимают не больше пары сообщений в секунду в чат.
+    GAP = 0.6
+
     def __init__(self, channel: str):
         self.channel = channel
+        self._last = 0.0
         if channel == "max":
             self.token = os.environ.get("MAX_BOT_TOKEN")
             self.chat = os.environ.get("MAX_CHAT_ID")
@@ -75,6 +80,10 @@ class Sender:
             raise SendError(f"неизвестный канал {channel}")
 
     def send(self, text: str) -> None:
+        pause = self._last + self.GAP - time.monotonic()
+        if pause > 0:
+            time.sleep(pause)
+        self._last = time.monotonic()
         if self.channel == "console":
             print("\n" + text + "\n" + "-" * 40, flush=True)
         elif self.channel == "max":

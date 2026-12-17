@@ -25,6 +25,72 @@ from .send import Sender, load_env
 from .source import ACTIVE
 
 
+def reconcile(m: Monitor, max_pages: int = 10, out=print) -> dict:
+    """Сверка. Возвращает итог: что не видел, что не отправил."""
+    st = m.store
+    base = int(st.get("baseline_max_id") or 0)
+    out(f"Монитор запущен {st.get('initialized')}, последний тендер на "
+        f"момент запуска №{base}. Сверяю всё, что размещено позже.")
+
+    # 1. Все тендеры с биржи новее базы, любого статуса.
+    fresh: dict[int, dict] = {}
+    for page in range(max_pages):
+        d = m.src.search_page(None, skip=page * 100)
+        ids = [x["tender"]["id"] for x in d["tenders"]]
+        for x in d["tenders"]:
+            if x["tender"]["id"] > base:
+                fresh[x["tender"]["id"]] = x["tender"]
+        # Сортировка «новые» — по размещению: страница без единого номера
+        # новее базы значит, что дальше только старые.
+        if not ids or max(ids) <= base:
+            break
+    else:
+        out(f"! просмотрено {max_pages} страниц, увеличьте --max-pages")
+
+    # 2. Что о них знает монитор.
+    known = st.known()
+    sent = {r["tender_id"]: r["sent"] for r in st.db.execute(
+        "SELECT tender_id, MIN(sent) AS sent FROM outbox "
+        "WHERE kind='new' GROUP BY tender_id")}
+    geo = m.geo_for(list(fresh.values()))
+    res = {"fresh": len(fresh), "sent": 0, "skipped": 0,
+           "unsent": [], "missed": [], "not_known": []}
+    for tid, t in sorted(fresh.items()):
+        row = known.get(tid)
+        verdict = rules.check(t, m.rules, geo.resolve, m.car_types)
+        if row is None:
+            res["missed"].append(tid)
+            out(f"  №{tid}: НЕ ВИДЕЛ ({verdict or 'подходит'})")
+        elif verdict is None:
+            if sent.get(tid):
+                res["sent"] += 1
+                lag = sent[tid] - row["first_seen"]
+                out(f"  №{tid}: отправлен "
+                    f"{datetime.fromtimestamp(sent[tid]):%d.%m %H:%M:%S}, "
+                    f"через {lag:.0f} с после обнаружения")
+            else:
+                res["unsent"].append(tid)
+                out(f"  №{tid}: подходит, но НЕ отправлен")
+        else:
+            res["skipped"] += 1
+            out(f"  №{tid}: видел, отсеян — {verdict}")
+
+    # 3. Все активные сейчас — в базе.
+    active = {x["tender"]["id"] for x in m.src.search_page(ACTIVE)["tenders"]}
+    res["not_known"] = sorted(active - set(known))
+
+    out("")
+    out(f"Размещено после запуска: {res['fresh']}")
+    out(f"  подходят и отправлены:      {res['sent']}")
+    out(f"  отсеяны по правилам:        {res['skipped']}")
+    out(f"  подходят, но не отправлены: {len(res['unsent'])}")
+    out(f"  монитор не видел:           {len(res['missed'])}")
+    out(f"Активных сейчас: {len(active)}, нет в базе: {len(res['not_known'])}")
+    res["ok"] = not (res["missed"] or res["unsent"] or res["not_known"])
+    out("ИТОГ: " + ("пропусков нет" if res["ok"] else "есть расхождения, см. выше"))
+    return res
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Сверка монитора с биржей")
     ap.add_argument("--config", default="config.toml")
@@ -32,72 +98,12 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     load_env()
-    cfg = load_config(a.config)
-    m = Monitor(cfg, Sender("console"))
-    st = m.store
-    if st.get("initialized") is None:
+    m = Monitor(load_config(a.config), Sender("console"))
+    if m.store.get("initialized") is None:
         print("Монитор ещё не запускался: сверять не с чем.")
         return 1
     m.load_dictionaries()
-    base = int(st.get("baseline_max_id") or 0)
-    print(f"Монитор запущен {st.get('initialized')}, последний тендер на "
-          f"момент запуска №{base}. Сверяю всё, что размещено позже.")
-
-    fresh: dict[int, dict] = {}
-    for page in range(a.max_pages):
-        d = m.src.search_page(None, skip=page * 100)
-        ids = [x["tender"]["id"] for x in d["tenders"]]
-        for x in d["tenders"]:
-            if x["tender"]["id"] > base:
-                fresh[x["tender"]["id"]] = x["tender"]
-        # Сортировка «новые» — по размещению, номера почти монотонны:
-        # страница без единого номера новее базы — дальше только старые.
-        if not ids or max(ids) <= base:
-            break
-    else:
-        print(f"! просмотрено {a.max_pages} страниц, увеличьте --max-pages")
-
-    known = st.known()
-    sent = {r["tender_id"]: r["sent"] for r in st.db.execute(
-        "SELECT tender_id, MIN(sent) AS sent FROM outbox "
-        "WHERE kind='new' GROUP BY tender_id")}
-    geo = m.geo_for(list(fresh.values()))
-    missed, unsent, ok_sent, ok_skip = [], [], 0, 0
-    for tid, t in sorted(fresh.items()):
-        row = known.get(tid)
-        verdict = rules.check(t, m.rules, geo.resolve, m.car_types)
-        if row is None:
-            missed.append((tid, verdict))
-        elif verdict is None:
-            if sent.get(tid):
-                ok_sent += 1
-                lag = sent[tid] - row["first_seen"]
-                print(f"  №{tid}: отправлен "
-                      f"{datetime.fromtimestamp(sent[tid]):%d.%m %H:%M:%S}, "
-                      f"через {lag:.0f} с после обнаружения")
-            else:
-                unsent.append(tid)
-        else:
-            ok_skip += 1
-            print(f"  №{tid}: видел, отсеян — {verdict}")
-
-    active = {x["tender"]["id"] for x in
-              m.src.search_page(ACTIVE)["tenders"]}
-    not_known = sorted(active - set(known))
-
-    print()
-    print(f"Размещено после запуска: {len(fresh)}")
-    print(f"  подходят и отправлены:       {ok_sent}")
-    print(f"  отсеяны по правилам:         {ok_skip}")
-    print(f"  подходят, но НЕ отправлены:  {len(unsent)} {unsent or ''}")
-    print(f"  монитор НЕ ВИДЕЛ:            {len(missed)} "
-          f"{[f'№{i} ({v or 'подходит'})' for i, v in missed] or ''}")
-    print(f"Активных сейчас: {len(active)}, из них нет в базе: "
-          f"{len(not_known)} {not_known or ''}")
-    bad = missed or unsent or not_known
-    print("ИТОГ: " + ("есть расхождения, см. выше" if bad else
-                      "пропусков нет"))
-    return 1 if bad else 0
+    return 0 if reconcile(m, a.max_pages)["ok"] else 1
 
 
 if __name__ == "__main__":
