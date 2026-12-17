@@ -71,11 +71,11 @@ def compute(t: dict) -> Price:
         per_trip = total / sum(trucks)
         how = f"{rub(total)} {label} ÷ {sum(trucks)} машин"
     elif not total:
-        why = "заказчик не указал ни ставку, ни сумму контракта"
+        why = "цена не указана"
     elif not any(trucks):
-        why = "указана только сумма контракта, число рейсов неизвестно"
+        why = "число рейсов не указано, цену рейса не посчитать"
     else:
-        why = "не по всем маршрутам указано число машин"
+        why = "число рейсов указано не по всем маршрутам"
 
     per_km = None
     if per_trip and len(routes) == 1 and dists[0] and dists[0] > 0:

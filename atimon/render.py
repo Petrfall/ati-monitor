@@ -93,11 +93,14 @@ class Geo:
         return 2 * 6371 * math.asin(math.sqrt(h))
 
 
-def car_names(code: str | int | None, car_types: list[dict]) -> str:
+def car_names(code: str | int | None, car_types: list[dict],
+              short: bool = False) -> str:
+    """Название кузова по коду. Код — битовая маска: «реф.+изотерм» = 4|8."""
     if not code:
         return "кузов не указан"
     code = int(code)
-    named = {int(c["id"]): c["name"] for c in car_types}
+    key = "short_name" if short else "name"
+    named = {int(c["id"]): c.get(key) or c["name"] for c in car_types}
     if code in named:
         return named[code]
     parts = [n for b, n in sorted(named.items())
@@ -109,16 +112,43 @@ def _num(x: float | int) -> str:
     return f"{x:g}".replace(".", ",")
 
 
+def short_date(s: str | None, with_time: bool = False) -> str:
+    """24.12 или 24.12 12:00 (время по Москве). Год — только если не текущий."""
+    if not s:
+        return "?"
+    d = datetime.fromisoformat(s)
+    if with_time:
+        d = d.astimezone(MSK)
+    out = d.strftime("%d.%m")
+    if d.year != datetime.now(MSK).year:
+        out += d.strftime(".%y")
+    return out + (d.strftime(" %H:%M") if with_time else "")
+
+
+def short_rub(x: float) -> str:
+    """600 000 ₽, 215 млн ₽."""
+    if x >= 10_000_000:
+        return f"{_num(round(x / 1_000_000, 1))} млн ₽"
+    return rub(x)
+
+
+def truck_line(tr: dict, car_types: list[dict]) -> str:
+    parts = []
+    for tk in tr.get("trucks") or []:
+        bits = [car_names(tk.get("car_types"), car_types, short=True)]
+        size = ", ".join(x for x in (
+            f"{_num(tk['loading_capacity'])} т" if tk.get("loading_capacity") else "",
+            f"{_num(tk['volume'])} м³" if tk.get("volume") else "") if x)
+        if size:
+            bits.append(size)
+        parts.append(" ".join(bits))
+    return "; ".join(parts)
+
+
 def route_lines(t: dict, geo: Geo, car_types: list[dict]) -> list[str]:
+    """Строка на каждый маршрут: «Новосибирск – Красный Восток, 16 км, 100 рейсов»."""
     out = []
     for tr in t.get("trips") or []:
-        trucks = tr.get("trucks") or []
-        truck_txt = "; ".join(
-            ", ".join(x for x in (
-                car_names(tk.get("car_types"), car_types),
-                f"{_num(tk['loading_capacity'])} т" if tk.get("loading_capacity") else "",
-                f"{_num(tk['volume'])} м³" if tk.get("volume") else "") if x)
-            for tk in trucks)
         for r in tr.get("routes") or []:
             a = {"city": r.get("from_city_id"), "region": r.get("from_region_id"),
                  "country": r.get("from_country_id")}
@@ -126,76 +156,84 @@ def route_lines(t: dict, geo: Geo, car_types: list[dict]) -> list[str]:
                  "country": r.get("to_country_id")}
             via = [geo.name({"city": e.get("city_id")})
                    for e in r.get("extra_points") or []]
-            path = " → ".join([geo.name(a), *via, geo.name(b)])
+            line = " – ".join([geo.name(a), *via, geo.name(b)])
             if r.get("distance"):
-                dist = f"{_num(r['distance'])} км"
+                line += f", {_num(r['distance'])} км"
             else:
                 k = geo.crow_km(a, b)
-                dist = (f"≈{k:.0f} км по прямой, дорога длиннее"
-                        if k and k >= 1 else "расстояние не указано")
+                if k and k >= 1:
+                    km = f"{int(round(k, -1)):,}".replace(",", "\u00a0")
+                    line += f", ~{km} км по прямой"
             n = r.get("number_of_trucks")
-            line = f"{path} · {dist}"
             if n:
-                line += f" · {n} маш."
-            if r.get("starting_bet_for_truck"):
-                line += f" · старт {rub(r['starting_bet_for_truck'])}/маш."
+                line += f", {n} " + plural(n, "рейс", "рейса", "рейсов")
             out.append(line)
-        if truck_txt:
-            out.append(f"Транспорт: {truck_txt}")
     return out
 
 
 def intensity(t: dict) -> str | None:
+    """«3–4 в день», «20–100 т в день»."""
     lo, hi = t.get("intensity_min"), t.get("intensity_max")
     if not lo and not hi:
         return None
     per = PERIOD.get(t.get("intensity_period_id"), "")
-    top = hi or lo
-    rng = f"{_num(lo)}–" if hi and lo and hi != lo else ""
-    return f"{rng}{amount(top, t.get('intensity_unit_id'))} {per}".strip()
+    unit = "" if t.get("intensity_unit_id") == 1 else " " + UNIT.get(
+        t.get("intensity_unit_id"), "")
+    rng = f"{_num(lo)}–{_num(hi)}" if hi and lo and hi != lo else _num(hi or lo)
+    return f"{rng}{unit} {per}".strip()
 
 
-def price_lines(p: Price) -> list[str]:
-    out = []
+def price_line(p: Price) -> str:
     if p.per_trip:
-        s = f"💰 **≈{rub(p.per_trip)} за рейс**"
+        s = f"{rub(p.per_trip)}/рейс"
         if p.per_km:
-            s += f" · {_num(round(p.per_km, 1))} ₽/км"
-        out.append(s)
-        out.append(f"   ({p.per_trip_how})")
-    else:
-        out.append(f"💰 За рейс не посчитать: {p.why_not}")
+            s += f", {_num(round(p.per_km))} ₽/км"
+        if p.total:
+            s += f", всего {short_rub(p.total)} {p.total_label}"
+        return s
     if p.total:
-        out.append(f"Контракт: {rub(p.total)} ({p.total_label})")
-    return out
+        return f"{short_rub(p.total)} за контракт, {p.why_not}"
+    return p.why_not[0].upper() + p.why_not[1:]
 
 
 def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
-    src = ("ATI.SU" if t.get("tender_type") == 0
-           else t.get("platform_name") or "другая площадка")
-    head = f"🚚 **Тендер №{t['id']}** · {src}"
+    cargo = t.get("cargo_type_name") or "груз не указан"
+    head = f"**{t['id']} · {cargo}**"
+    if t.get("tender_type") != 0:
+        head += f" · {t.get('platform_name') or 'другая площадка'}"
     if t.get("status") == 1:
         head += " · анонс"
     lines = [head]
-    subj = (t.get("tender_subject") or "").strip()
-    cargo = t.get("cargo_type_name") or "груз не указан"
-    lines.append(f"**{cargo}**" + (f" — {subj[:160]}" + ("…" if len(subj) > 160 else "")
-                                   if subj else ""))
     lines += route_lines(t, geo, car_types) or ["Маршрут не указан"]
-    vol = ""
-    if t.get("contract_volume"):
-        vol = ("Объём контракта: " +
-               amount(t["contract_volume"], t.get("contract_volume_unit_id")))
+
+    # Машины, объём и частота — одной строкой.
+    what = [truck_line(tr, car_types) for tr in t.get("trips") or []]
+    what = [w for w in what if w]
+    if t.get("contract_volume") and t.get("contract_volume_unit_id") != 1:
+        what.append(amount(t["contract_volume"], t.get("contract_volume_unit_id")))
     it = intensity(t)
-    if vol or it:
-        lines.append(" · ".join(x for x in (vol, f"частота {it}" if it else "") if x))
-    lines += price_lines(compute(t))
+    if it:
+        what.append(it)
+    if what:
+        line = ", ".join(what)
+        lines.append(line[0].upper() + line[1:])
+
+    lines.append(price_line(compute(t)))
+
     acc, run = phase(t, 0), phase(t, 1)
+    when = []
     if acc:
-        lines.append(f"⏰ Приём предложений до **{msk(acc['end_date'])} МСК**")
+        when.append(f"приём до {short_date(acc['end_date'], True)} мск")
     if run:
-        lines.append(f"Перевозки: {msk(run['start_date'], False)} – "
-                     f"{msk(run['end_date'], False)}")
+        when.append(f"возить {short_date(run['start_date'])}–{short_date(run['end_date'])}")
+    if when:
+        lines.append(", ".join(when).capitalize())
+
+    subj = (t.get("tender_subject") or "").strip()
+    if subj:
+        if len(subj) > 110:        # режем по слову, не посреди
+            subj = subj[:110].rsplit(" ", 1)[0] + "…"
+        lines.append(subj)
     lines.append(f"[Открыть тендер]({link})")
     return "\n".join(lines)
 
@@ -203,16 +241,19 @@ def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
 # --- изменения ----------------------------------------------------------
 
 def _key_fields(t: dict, geo: Geo, car_types: list[dict]) -> dict[str, str]:
+    """Поля, об изменении которых стоит сообщить логисту."""
     p = compute(t)
     acc, run = phase(t, 0), phase(t, 1)
     return {
         "статус": STATUS.get(t.get("status"), str(t.get("status"))),
-        "приём до": msk(acc["end_date"]) + " МСК" if acc else "—",
-        "перевозки": (f"{msk(run['start_date'], False)} – {msk(run['end_date'], False)}"
-                      if run else "—"),
-        "контракт": f"{rub(p.total)} ({p.total_label})" if p.total else "—",
+        "приём до": short_date(acc["end_date"], True) + " мск" if acc else "—",
+        "возить": (f"{short_date(run['start_date'])}–{short_date(run['end_date'])}"
+                   if run else "—"),
+        "сумма": f"{short_rub(p.total)}" if p.total else "—",
         "за рейс": rub(p.per_trip) if p.per_trip else "—",
-        "маршрут": " | ".join(route_lines(t, geo, car_types)) or "—",
+        "маршрут": "; ".join(route_lines(t, geo, car_types)) or "—",
+        "машины": "; ".join(truck_line(tr, car_types)
+                            for tr in t.get("trips") or []) or "—",
         "груз": t.get("cargo_type_name") or "—",
         "объём": (amount(t["contract_volume"], t.get("contract_volume_unit_id"))
                   if t.get("contract_volume") else "—"),
@@ -221,31 +262,25 @@ def _key_fields(t: dict, geo: Geo, car_types: list[dict]) -> dict[str, str]:
 
 
 def diff(old: dict, new: dict, geo: Geo, car_types: list[dict]) -> list[str]:
+    """Список «что стало (было что)» по изменившимся полям."""
     a, b = _key_fields(old, geo, car_types), _key_fields(new, geo, car_types)
-    out = []
-    for k in a:
-        if a[k] != b[k]:
-            if k == "маршрут":
-                out.append("маршрут или машины изменились:\n" + b[k].replace(" | ", "\n"))
-            else:
-                out.append(f"{k}: {a[k]} → {b[k]}")
-    return out
+    return [f"{k[0].upper()}{k[1:]} {b[k]} (было {a[k]})"
+            for k in a if a[k] != b[k]]
 
 
 def change_message(t: dict, changes: list[str], link: str) -> str:
-    head = f"✏️ **Тендер №{t['id']} изменён**"
-    return "\n".join([head, *changes, f"[Открыть тендер]({link})"])
+    return "\n".join([f"**{t['id']} изменён**", *changes,
+                      f"[Открыть тендер]({link})"])
 
 
 def gone_message(tender_id: int, now: dict | None, old: dict, link: str) -> str:
     if now is None:
-        what = "снят с биржи (в поиске больше не находится)"
+        what = "снят с биржи"
     elif now.get("status") == 4:
-        what = "отменён заказчиком"
+        what = "отменён"
     else:
         acc = phase(old, 0)
         end = acc and datetime.fromisoformat(acc["end_date"])
         early = end and datetime.now(timezone.utc) < end
-        what = ("снят досрочно: приём предложений закрыт до срока"
-                if early else "приём предложений завершён")
-    return f"⛔ **Тендер №{tender_id}** {what}\n[Открыть тендер]({link})"
+        what = "снят досрочно, приём закрыт раньше срока" if early else "приём завершён"
+    return f"**{tender_id} {what}**\n[Открыть тендер]({link})"

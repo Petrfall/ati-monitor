@@ -125,8 +125,8 @@ class Scenarios(unittest.TestCase):
         src.active_list.append(new_tender())
         out = self.step(m)
         self.assertEqual(len(out), 1)
-        self.assertIn("№99001", out[0])
-        self.assertIn("за рейс", out[0])
+        self.assertIn("99001", out[0])
+        self.assertIn("/рейс", out[0])
         # Перезапуск: новый процесс на той же базе — повторов нет.
         m2 = make(self.db, src)
         self.assertEqual(self.step(m2), [])
@@ -145,7 +145,7 @@ class Scenarios(unittest.TestCase):
         out = self.step(m)
         self.assertEqual(len(out), 2)
         self.assertIn("изменён", out[1])
-        self.assertIn("приём до", out[1])
+        self.assertIn("Приём до", out[1]); self.assertIn("было", out[1])
         # Отмена: пропал из активных, в архиве статус 4.
         src.active_list.pop()
         gone = copy.deepcopy(t2)
@@ -246,7 +246,7 @@ class Price(unittest.TestCase):
         t = next(x for x in ACTIVE if x["id"] == 64454)
         p = price.compute(t)
         self.assertIsNone(p.per_trip)
-        self.assertIn("число рейсов неизвестно", p.why_not)
+        self.assertIn("число рейсов не указано", p.why_not)
 
 
 if __name__ == "__main__":
