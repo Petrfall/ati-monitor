@@ -20,6 +20,7 @@ import json
 import logging
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 log = logging.getLogger("source")
@@ -132,7 +133,13 @@ class Source:
 def link(tender_id: int) -> str:
     """Ссылка на тендер: страница поиска с фильтром по номеру.
 
-    Отдельной карточки у раздела нет; этот адрес открывает поиск сразу
-    на нужном тендере, так делает и фильтр «Номер тендера» на сайте.
+    Отдельной страницы у тендера нет. Сайт хранит фильтры в адресе одним
+    параметром filter=<JSON> (так делает его скрипт, функция
+    setQueryFilterParamsIntoUrl). Статус "0" — «все», чтобы ссылка
+    открывала и отменённый тендер.
     """
-    return f"https://ati.su/tenders?tender_id={tender_id}"
+    data = json.dumps({"tender_id": str(tender_id), "tender_statuses": ["0"]},
+                      separators=(",", ":"))
+    # Кодируем так же, как браузерный encodeURI.
+    return "https://ati.su/tenders?filter=" + urllib.parse.quote(
+        data, safe=";,/?:@&=+$-_.!~*'()#")
