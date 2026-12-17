@@ -165,7 +165,7 @@ class Monitor:
             elif row["matched"] and self.notify_changes:
                 changes = render.diff(old, t, geo, self.car_types)
                 if row["gone"]:
-                    changes.insert(0, "снова на бирже")
+                    changes.insert(0, "Снова на бирже")
                 if changes:
                     self.store.enqueue(t["id"], "change", render.change_message(
                         t, changes, link(t["id"])))

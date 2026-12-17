@@ -145,15 +145,20 @@ def short_rub(x: float) -> str:
 
 
 def truck_line(tr: dict, car_types: list[dict]) -> str:
+    """«Изотерм 20 т, 86 м³». Одинаковые машины пишем один раз."""
     parts = []
     for tk in tr.get("trucks") or []:
-        bits = [car_names(tk.get("car_types"), car_types, short=True)]
+        code = int(tk.get("car_types") or 0)
+        single = code & (code - 1) == 0      # один тип кузова — полным словом
+        bits = [car_names(code, car_types, short=not single)]
         size = ", ".join(x for x in (
             f"{_num(tk['loading_capacity'])} т" if tk.get("loading_capacity") else "",
             f"{_num(tk['volume'])} м³" if tk.get("volume") else "") if x)
         if size:
             bits.append(size)
-        parts.append(" ".join(bits))
+        text = " ".join(bits)
+        if text not in parts:
+            parts.append(text)
     return "; ".join(parts)
 
 
@@ -168,7 +173,11 @@ def route_lines(t: dict, geo: Geo, car_types: list[dict]) -> list[str]:
                  "country": r.get("to_country_id")}
             via = [geo.name({"city": e.get("city_id")})
                    for e in r.get("extra_points") or []]
-            line = " – ".join([geo.name(a), *via, geo.name(b)])
+            names = [geo.name(a), *via, geo.name(b)]
+            if len(names) == 2 and names[0] == names[1]:
+                line = f"{names[0]}, внутри"     # перевозки по городу или региону
+            else:
+                line = " – ".join(names)
             if r.get("distance"):
                 line += f", {_num(r['distance'])} км"
             else:
@@ -233,8 +242,11 @@ def new_message(t: dict, geo: Geo, car_types: list[dict], link: str) -> str:
     lines += route_lines(t, geo, car_types) or ["Маршрут не указан"]
 
     # Машины, объём и частота — одной строкой.
-    what = [truck_line(tr, car_types) for tr in t.get("trips") or []]
-    what = [w for w in what if w]
+    what = []
+    for tr in t.get("trips") or []:
+        w = truck_line(tr, car_types)
+        if w and w not in what:
+            what.append(w)
     if t.get("contract_volume"):     # объём за контракт: рейсы, тонны или м³
         what.append(amount(t["contract_volume"], t.get("contract_volume_unit_id")))
     it = intensity(t)
