@@ -109,7 +109,7 @@ class Price(unittest.TestCase):
     def test_placeholder_total(self):
         p = price.compute(T(53561))               # «1 ₽ за контракт»
         self.assertIsNone(p.per_trip)
-        self.assertIn("символически", p.why_not)
+        self.assertEqual(p.why_not, "Цена: 1\u00a0₽ (заглушка)")
 
     def test_tiny_bet_warned(self):
         p = price.compute(T(45902))               # 200 ₽ за рейс
@@ -172,7 +172,7 @@ class Text(unittest.TestCase):
 
     def test_many_routes_cut(self):
         m = render.new_message(T(62669), GEO, CT, "L")
-        self.assertIn("и ещё", m)
+        self.assertIn("+49 маршрутов", m)
         self.assertLessEqual(m.count(" – "), render.MAX_ROUTES + 5)
 
     def test_long_subject_fits_max_limit(self):

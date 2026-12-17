@@ -72,6 +72,7 @@ def compute(t: dict) -> Price:
         if t.get(key):
             total, label = float(t[key]), lab
             break
+    raw_total = total
     placeholder = total is not None and total < MIN_TOTAL
     if placeholder:
         total = None            # «1 ₽» — заглушка, считать по ней нельзя
@@ -98,11 +99,11 @@ def compute(t: dict) -> Price:
     why = None
     if per_trip is None:
         if placeholder:
-            why = "цена указана символически (меньше 1 000 ₽)"
+            why = f"Цена: {rub(raw_total)} (заглушка)"
         elif not total:
             why = "цена не указана"
         else:
-            why = "число рейсов не указано, цену рейса не посчитать"
+            why = "число рейсов не указано"
 
     per_km = None
     dists = [r.get("distance") for r in routes]
@@ -114,5 +115,5 @@ def compute(t: dict) -> Price:
     warning = None
     if (per_trip is not None and per_trip < MIN_TRIP) or (
             per_km is not None and per_km < MIN_KM):
-        warning = "подозрительно мало, проверьте в тендере"
+        warning = "проверьте в тендере"
     return Price(total, label, per_trip, source, per_km, per_ton, why, warning)

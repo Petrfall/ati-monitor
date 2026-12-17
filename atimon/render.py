@@ -191,8 +191,8 @@ def route_lines(t: dict, geo: Geo, car_types: list[dict]) -> list[str]:
             out.append(line)
     if len(out) > MAX_ROUTES:          # бывает 40 маршрутов в одном тендере
         rest = len(out) - MAX_ROUTES
-        out = out[:MAX_ROUTES] + [f"и ещё {rest} " + plural(
-            rest, "маршрут", "маршрута", "маршрутов") + " — в тендере"]
+        out = out[:MAX_ROUTES] + [f"+{rest} " + plural(
+            rest, "маршрут", "маршрута", "маршрутов")]
     return out
 
 
