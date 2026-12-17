@@ -1,0 +1,19 @@
+# Монитор как служба Linux: стартует с системой, перезапускается при падении.
+# Установка:
+#   sudo cp ops/ati-monitor.service /etc/systemd/system/
+#   sudo systemctl enable --now ati-monitor
+#   journalctl -u ati-monitor -f        # журнал
+[Unit]
+Description=ATI.SU tender monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/ati-monitor
+ExecStart=/usr/bin/python3 -m atimon
+Restart=always
+RestartSec=30
+User=atimon
+
+[Install]
+WantedBy=multi-user.target

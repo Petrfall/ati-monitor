@@ -1,0 +1,93 @@
+"""Отправка сообщений: MAX, Telegram или печать в консоль.
+
+MAX Bot API: https://dev.max.ru/docs-api
+  POST https://platform-api.max.ru/messages?chat_id=<id>
+  тело {"text": "...", "format": "markdown"}, токен в заголовке Authorization.
+Секреты берутся из окружения или файла .env, в репозиторий не попадают.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+
+MAX_API = "https://platform-api.max.ru"
+
+
+class SendError(Exception):
+    pass
+
+
+def load_env(path: str = ".env") -> None:
+    if not os.path.exists(path):
+        return
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+def _post(url: str, body: dict, headers: dict | None = None) -> dict:
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(), method="POST",
+        headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:300]
+        raise SendError(f"HTTP {e.code}: {detail}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise SendError(f"нет связи: {e}") from e
+
+
+def _get(url: str, headers: dict) -> dict:
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode())
+
+
+def md_to_tg_html(text: str) -> str:
+    s = html.escape(text, quote=False)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', s)
+    return s
+
+
+class Sender:
+    def __init__(self, channel: str):
+        self.channel = channel
+        if channel == "max":
+            self.token = os.environ.get("MAX_BOT_TOKEN")
+            self.chat = os.environ.get("MAX_CHAT_ID")
+            if not self.token or not self.chat:
+                raise SendError("нет MAX_BOT_TOKEN или MAX_CHAT_ID в .env")
+        elif channel == "telegram":
+            self.token = os.environ.get("TG_BOT_TOKEN")
+            self.chat = os.environ.get("TG_CHAT_ID")
+            if not self.token or not self.chat:
+                raise SendError("нет TG_BOT_TOKEN или TG_CHAT_ID в .env")
+        elif channel != "console":
+            raise SendError(f"неизвестный канал {channel}")
+
+    def send(self, text: str) -> None:
+        if self.channel == "console":
+            print("\n" + text + "\n" + "-" * 40, flush=True)
+        elif self.channel == "max":
+            _post(f"{MAX_API}/messages?chat_id={self.chat}",
+                  {"text": text, "format": "markdown"},
+                  {"Authorization": self.token})
+        else:
+            _post(f"https://api.telegram.org/bot{self.token}/sendMessage",
+                  {"chat_id": self.chat, "text": md_to_tg_html(text),
+                   "parse_mode": "HTML", "disable_web_page_preview": True})
+
+
+def max_chats() -> list[dict]:
+    """Чаты, куда добавлен бот MAX: нужен, чтобы узнать MAX_CHAT_ID."""
+    d = _get(f"{MAX_API}/chats", {"Authorization": os.environ["MAX_BOT_TOKEN"]})
+    return d.get("chats", [])
